@@ -105,6 +105,9 @@ class Store:
                     data = json.dumps(p)
                     cur = self.db.execute(
                         "UPDATE posts SET data = ? WHERE id = ?", (data, pid))
+                    if cur.rowcount == 0 and p.get("id"):
+                        # Replace a copy saved before its id was known.
+                        self.db.execute("DELETE FROM posts WHERE id = ?", (f"{handle}:{p['ts']}",))
                     if cur.rowcount == 0:
                         self.db.execute("INSERT INTO posts (id, handle, ts, data, seen) VALUES (?, ?, ?, ?, ?)",
                                         (pid, handle, p["ts"], data, now))

@@ -88,6 +88,12 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.s.save_posts("alice", posts[:3], keep=3), 0)
         self.assertEqual([p["id"] for p in self.s.posts()], ["101", "102", "103"])
 
+    def test_id_replaces_idless_copy(self):
+        self.s.add_account("alice")
+        self.s.save_posts("alice", [{"id": "", "ts": 5, "text": "hi", "user": "alice"}], keep=10)
+        self.s.save_posts("alice", [{"id": "77", "ts": 5, "text": "hi", "user": "alice"}], keep=10)
+        self.assertEqual([p["id"] for p in self.s.posts()], ["77"])
+
     def test_paging_and_reply_filter(self):
         self.s.add_account("alice")
         _, posts = x.parse(fixtures.sample(), "alice")
