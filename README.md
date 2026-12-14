@@ -40,6 +40,13 @@ Data lives in the `perch-data` volume. Edit `compose.yaml` to set a password.
 
 See [`contrib/perch.service`](contrib/perch.service).
 
+### Cloudflare
+
+To reach perch from anywhere without opening a port, put the Worker in
+[`contrib/cloudflare`](contrib/cloudflare) in front of it. It connects through a
+Cloudflare Tunnel with no public hostname (Workers VPC) and asks for a password.
+The steps are at the top of `wrangler.example.jsonc`.
+
 ## Settings
 
 Every option can be a flag or an environment variable.

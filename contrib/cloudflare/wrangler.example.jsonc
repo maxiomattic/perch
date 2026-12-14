@@ -1,0 +1,14 @@
+// Put perch on Cloudflare without opening a port:
+// 1. Run cloudflared on the perch machine with a tunnel that has no public hostname.
+// 2. npx wrangler vpc service create perch --type http --tunnel-id <TUNNEL_ID> --ipv4 127.0.0.1 --http-port 8080
+// 3. Copy this file to wrangler.jsonc, fill in the service id, then:
+//    npx wrangler secret put PASSWORD && npx wrangler deploy
+{
+  "name": "perch",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vpc_services": [{ "binding": "ORIGIN", "service_id": "<VPC_SERVICE_ID>" }],
+  "vars": { "ORIGIN_URL": "http://127.0.0.1:8080" }
+}

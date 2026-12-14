@@ -7,8 +7,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 
 // ---------------------------------------------------------------- data
 
+// Build URLs from the origin so a user:password@ address doesn't break fetch().
+const BASE = location.origin + location.pathname.replace(/[^/]*$/, "");
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
+  const res = await fetch(BASE + path, {
     ...opts,
     headers: { "X-Perch": "1", ...(opts.body ? { "Content-Type": "application/json" } : {}) },
   });

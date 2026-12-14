@@ -126,7 +126,8 @@ def make_handler(app):
 
         def _base(self):
             proto = self.headers.get("X-Forwarded-Proto", "http")
-            return f"{proto}://{self.headers.get('Host', 'localhost')}"
+            host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host", "localhost")
+            return f"{proto}://{host}"
 
         # verbs
         def do_HEAD(self):
