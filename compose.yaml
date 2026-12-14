@@ -1,0 +1,15 @@
+services:
+  perch:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - perch-data:/data
+    environment:
+      PERCH_INTERVAL_MINUTES: "15"
+      PERCH_MAX_RPM: "30"
+      # PERCH_PASSWORD: "change me"
+
+volumes:
+  perch-data:

@@ -1,0 +1,22 @@
+# Install: copy the repo to /opt/perch, then
+#   sudo cp contrib/perch.service /etc/systemd/system/ && sudo systemctl enable --now perch
+[Unit]
+Description=perch: follow X accounts without an account
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+StateDirectory=perch
+WorkingDirectory=/opt/perch
+Environment=PERCH_DATA=/var/lib/perch
+Environment=PERCH_BIND=127.0.0.1
+Environment=PERCH_PORT=8080
+# Environment=PERCH_PASSWORD=change-me
+ExecStart=/usr/bin/python3 -m perch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "perch"
+version = "0.1.0"
+description = "Follow X accounts without an X account: a small self-hosted timeline and RSS server"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+perch = "perch.server:main"
+
+[tool.setuptools]
+packages = ["perch"]
+
+[tool.setuptools.package-data]
+perch = ["web/*"]
