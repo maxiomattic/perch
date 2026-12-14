@@ -13,7 +13,7 @@ WorkingDirectory=/opt/perch
 Environment=PERCH_DATA=/var/lib/perch
 Environment=PERCH_BIND=127.0.0.1
 Environment=PERCH_PORT=8080
-# Environment=PERCH_PASSWORD=change-me
+# Environment=PERCH_URL=https://perch.example.com
 ExecStart=/usr/bin/python3 -m perch
 Restart=always
 RestartSec=10

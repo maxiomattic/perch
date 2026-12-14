@@ -9,7 +9,8 @@ services:
     environment:
       PERCH_INTERVAL_MINUTES: "15"
       PERCH_MAX_RPM: "30"
-      # PERCH_PASSWORD: "change me"
+      # Address you open perch at, so the first link in the log points there.
+      # PERCH_URL: "http://localhost:8080"
 
 volumes:
   perch-data:

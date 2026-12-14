@@ -25,8 +25,25 @@ cd perch
 python3 -m perch --bind 0.0.0.0 --port 8080
 ```
 
-Open http://localhost:8080, go to **Following**, and add some handles. Posts
-appear within a minute or two.
+perch has no passwords. When it starts with no devices connected, it prints a
+one-time link in its log. Open that link on your computer or phone and tap
+**Connect**, and that device stays connected. Then go to **Following** and add
+some handles. Posts appear within a minute or two.
+
+## Connecting devices
+
+- **Another device:** on a connected device, open **Devices** and tap **Make a
+  link**. Open the link on the new device, or scan the code with its camera.
+  Each link works once, for 15 minutes.
+- **No connected device at hand:** run `python3 -m perch link` on the server
+  for a new link.
+- **A lost device:** remove it from **Devices**. It's locked out right away.
+- **Feed readers** can't be connected like a device, so the OPML export gives
+  them feed links with a key in them. The key opens feeds only. **Devices** has
+  a button to reset it if a link gets out.
+
+Opening a link only shows a **Connect** button; nothing happens until it's
+tapped, so link previews in chat apps don't use the link up.
 
 ### Docker
 
@@ -34,7 +51,7 @@ appear within a minute or two.
 docker compose up -d
 ```
 
-Data lives in the `perch-data` volume. Edit `compose.yaml` to set a password.
+Data lives in the `perch-data` volume. The first link is in `docker compose logs perch`.
 
 ### systemd
 
@@ -44,8 +61,8 @@ See [`contrib/perch.service`](contrib/perch.service).
 
 To reach perch from anywhere without opening a port, put the Worker in
 [`contrib/cloudflare`](contrib/cloudflare) in front of it. It connects through a
-Cloudflare Tunnel with no public hostname (Workers VPC) and has its own sign-in
-page, so leave `PERCH_PASSWORD` unset behind it.
+Cloudflare Tunnel with no public hostname (Workers VPC). perch's own device
+check does the rest, so keep `PERCH_AUTH` at its default.
 The steps are at the top of `wrangler.example.jsonc`.
 
 ## Settings
@@ -62,12 +79,8 @@ Every option can be a flag or an environment variable.
 | `--workers` | `PERCH_WORKERS` | `4` | Requests allowed at the same time |
 | `--keep` | `PERCH_KEEP` | `200` | Posts kept per account |
 | `--alert-cmd` | `PERCH_ALERT_CMD` | none | Command to run (message on stdin) if nothing has been read for 6 hours |
-| | `PERCH_PASSWORD` | none | Require this password (see below) |
-
-With `PERCH_PASSWORD` set, browsers get a sign-in page and stay signed in for
-a year. Feed readers can't sign in, so the OPML export gives them feed links
-that carry a key; the key opens feeds only. Changing the password signs
-everyone out and changes the key.
+| `--auth` | `PERCH_AUTH` | `devices` | `devices`: only connected devices get in. `off`: anyone who can reach it |
+| `--url` | `PERCH_URL` | `http://BIND:PORT` | Address people open perch at, used in links the server prints |
 
 With many accounts the rate cap sets the pace: 600 accounts at 30 requests a
 minute are each checked every 20 minutes, whatever the interval says. The
@@ -103,8 +116,9 @@ python3 -m perch list
   turns amber when nothing has been read for three hours.
 - **Media loads from X.** Images and videos are loaded by your browser straight
   from X's servers.
-- **Exposing it.** perch listens on localhost by default. If you put it on a
-  network, set `PERCH_PASSWORD` or put it behind a VPN such as Tailscale.
+- **Exposing it.** Only connected devices get in, but traffic is plain HTTP
+  unless something like the Cloudflare Worker or a reverse proxy adds HTTPS.
+  Use HTTPS (or a VPN such as Tailscale) for anything beyond your own network.
 
 Reading public pages this way may conflict with X's terms of service. Use it
 for personal reading at a modest rate.

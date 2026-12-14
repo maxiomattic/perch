@@ -1,5 +1,7 @@
-"""SQLite storage for followed accounts and their posts."""
+"""SQLite storage for followed accounts, their posts, and connected devices."""
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -24,7 +26,22 @@ CREATE TABLE IF NOT EXISTS posts (
 CREATE INDEX IF NOT EXISTS posts_ts ON posts (ts DESC);
 CREATE INDEX IF NOT EXISTS posts_handle_ts ON posts (handle, ts DESC);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS devices (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    token_hash  TEXT NOT NULL UNIQUE,  -- sha256 of the cookie value; the value itself isn't kept
+    added       REAL NOT NULL,
+    last_seen   REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS links (
+    token_hash  TEXT PRIMARY KEY,      -- one-time pairing links
+    expires     REAL NOT NULL
+);
 """
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 class Store:
@@ -35,6 +52,26 @@ class Store:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        # Before 0.2, "&", "<" and ">" in post text were saved still escaped ("&gt;").
+        if self.get_meta("plain_text"):
+            return
+        from .x import _plain
+        with self.lock:
+            rows = self.db.execute("SELECT id, data FROM posts WHERE data LIKE '%&%;%'").fetchall()
+            for r in rows:
+                d = json.loads(r["data"])
+                d["text"] = _plain(d.get("text"))
+                if d.get("quote"):
+                    d["quote"]["text"] = _plain(d["quote"].get("text"))
+                self.db.execute("UPDATE posts SET data = ? WHERE id = ?", (json.dumps(d), r["id"]))
+            for r in self.db.execute("SELECT handle, profile FROM accounts WHERE profile LIKE '%&%;%'").fetchall():
+                prof = json.loads(r["profile"])
+                prof["bio"] = _plain(prof.get("bio"))
+                self.db.execute("UPDATE accounts SET profile = ? WHERE handle = ?", (json.dumps(prof), r["handle"]))
+        self.set_meta("plain_text", True)
 
     def _q(self, sql, args=()):
         with self.lock:
@@ -153,3 +190,59 @@ class Store:
     def set_meta(self, k, v):
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, json.dumps(v)))
+
+    # devices --------------------------------------------------------------
+
+    def create_link(self, ttl):
+        """A one-time pairing token, valid for `ttl` seconds."""
+        token = secrets.token_urlsafe(24)
+        now = time.time()
+        with self.lock:
+            self.db.execute("DELETE FROM links WHERE expires < ?", (now,))
+            self.db.execute("INSERT INTO links (token_hash, expires) VALUES (?, ?)", (_hash(token), now + ttl))
+        return token, now + ttl
+
+    def link_valid(self, token):
+        return bool(self._q("SELECT 1 FROM links WHERE token_hash = ? AND expires >= ?", (_hash(token), time.time())))
+
+    def pair(self, token, name):
+        """Use up a pairing link. Returns the new device's secret token, or None."""
+        now = time.time()
+        with self.lock:
+            used = self.db.execute("DELETE FROM links WHERE token_hash = ? AND expires >= ?",
+                                   (_hash(token), now)).rowcount
+            if not used:
+                return None
+            secret = secrets.token_urlsafe(32)
+            self.db.execute("INSERT INTO devices (id, name, token_hash, added, last_seen) VALUES (?, ?, ?, ?, ?)",
+                            (secrets.token_hex(6), name[:80] or "Device", _hash(secret), now, now))
+            return secret
+
+    def device(self, secret):
+        """The device for a cookie value, or None."""
+        if not secret:
+            return None
+        rows = self._q("SELECT * FROM devices WHERE token_hash = ?", (_hash(secret),))
+        return dict(rows[0]) if rows else None
+
+    def touch_device(self, device_id):
+        with self.lock:
+            self.db.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (time.time(), device_id))
+
+    def devices(self):
+        return [dict(r) for r in self._q("SELECT id, name, added, last_seen FROM devices ORDER BY added")]
+
+    def remove_device(self, device_id):
+        with self.lock:
+            return self.db.execute("DELETE FROM devices WHERE id = ?", (device_id,)).rowcount == 1
+
+    def count_devices(self):
+        return self._q("SELECT COUNT(*) AS n FROM devices")[0]["n"]
+
+    def feed_key(self, reset=False):
+        """Key that lets feed readers, which can't be paired, read the RSS feeds."""
+        key = None if reset else self.get_meta("feed_key")
+        if not key:
+            key = secrets.token_urlsafe(24)
+            self.set_meta("feed_key", key)
+        return key

@@ -1,8 +1,6 @@
 """perch: follow X accounts without an account. HTTP server + API + RSS."""
 import argparse
-import hashlib
 import hmac
-import threading
 import time
 import html
 import json
@@ -15,7 +13,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, x
 from .poller import Poller
@@ -69,7 +67,7 @@ def rss(title, link, posts):
 
 
 def opml(base, accounts, key=None):
-    # Feed readers can't sign in, so with a password the links carry the feed key.
+    # Feed readers can't be connected like a device, so their links carry the feed key.
     q = f"?key={key}" if key else ""
     outlines = "".join(
         f'<outline type="rss" text="@{a["handle"]}" title="@{a["handle"]}" '
@@ -81,90 +79,74 @@ def opml(base, accounts, key=None):
 
 # HTTP -------------------------------------------------------------------------
 
-LOGIN_PAGE = """<!DOCTYPE html>
+PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light"><meta name="robots" content="noindex">
-<title>Sign in \u00b7 perch</title><link rel="icon" href="/favicon.svg">
+<title>{title} \u00b7 perch</title><link rel="icon" href="/favicon.svg">
 <style>
-:root{--bg:#0f0f0f;--panel:#161616;--line:#2c2c2c;--fg:#e9e9e9;--acc:#ff6c60;--bad:#e0574f}
-@media (prefers-color-scheme:light){:root{--bg:#fafafa;--panel:#fff;--line:#dedede;--fg:#161616;--acc:#d9483e}}
+:root{--bg:#0f0f0f;--panel:#161616;--line:#2c2c2c;--fg:#e9e9e9;--mute:#8a8a8a;--acc:#ff6c60}
+@media (prefers-color-scheme:light){:root{--bg:#fafafa;--panel:#fff;--line:#dedede;--fg:#161616;--mute:#6b6b6b;--acc:#d9483e}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);
   font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
-main{width:100%;max-width:340px}
+main{width:100%;max-width:360px}
 .logo{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:700;font-size:22px;margin-bottom:24px}
 .logo img{width:34px;height:34px}
-form{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
-label{display:block;font-weight:600;margin-bottom:8px}
-input[type=password]{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px}
+h1{font-size:18px;margin:0 0 8px}
+p{margin:0 0 10px;color:var(--mute)}
+label{display:block;font-weight:600;margin:14px 0 8px}
+input{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);
   border-radius:10px;padding:11px 12px;outline:none}
-input[type=password]:focus{border-color:var(--acc)}
-button{width:100%;margin-top:14px;font:inherit;font-weight:600;color:#fff;background:var(--acc);border:0;
-  border-radius:999px;padding:11px;cursor:pointer}
-button:hover{filter:brightness(1.08)}
-.err{color:var(--bad);font-size:14px;margin-top:10px}
-.hidden{position:absolute;left:-9999px}
+input:focus{border-color:var(--acc)}
+button,.button{display:block;width:100%;margin-top:14px;font:inherit;font-weight:600;color:#fff;background:var(--acc);border:0;
+  border-radius:999px;padding:11px;cursor:pointer;text-align:center;text-decoration:none}
+button:hover,.button:hover{filter:brightness(1.08)}
+p b{color:var(--fg)}
+code{font-size:13px}
 </style></head>
 <body><main>
 <div class="logo"><img src="/favicon.svg" alt="">perch</div>
-<form method="post" action="/login">
-<input class="hidden" type="text" name="username" value="perch" autocomplete="username" tabindex="-1" aria-hidden="true">
-<input type="hidden" name="next" value="{next}">
-<label for="pw">Password</label>
-<input id="pw" type="password" name="password" autocomplete="current-password" required autofocus>
-<button>Sign in</button>
-{error}
-</form></main></body></html>
+<div class="card">{body}</div>
+</main></body></html>
 """
+CSP = ("default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'")
 
-SESSION_DAYS = 365
-COOKIE = "perch_session"
+NOT_CONNECTED = """<h1>This device isn't connected</h1>
+<p>perch doesn't use passwords. To connect this device, open perch on a device that's
+already connected, go to <b>Devices</b>, and tap <b>Make a link</b>. Then open that link here,
+or scan its code with this device's camera.</p>
+<p>Setting perch up for the first time? The first link is in the server's log, or run
+<code>perch link</code>.</p>"""
+LINK_EXPIRED = """<h1>This link has expired</h1>
+<p>Each link works once, for a short time. Make a new one on a device that's already
+connected: <b>Devices</b>, then <b>Make a link</b>.</p>"""
+
+DEVICE_COOKIE = "perch_device"
+COOKIE_DAYS = 400            # the longest browsers allow; renewed while the device is in use
+LINK_MINUTES = 15            # links made from the app
+SETUP_LINK_HOURS = 24        # the first link, printed at startup
 
 
-def safe_next(n):
-    """Only same-site paths, so the sign-in page can't bounce people elsewhere."""
-    return n if isinstance(n, str) and re.fullmatch(r"/(?!/)[^\\\s]*", n) else "/"
+def device_name(ua):
+    """A readable guess like "Firefox on Android" from a User-Agent."""
+    ua = ua or ""
+    browser = next((n for k, n in (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
+                                   ("Chrome/", "Chrome"), ("Safari/", "Safari")) if k in ua), "Browser")
+    system = next((n for k, n in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"),
+                                  ("Windows", "Windows"), ("Mac OS X", "Mac"), ("CrOS", "ChromeOS"),
+                                  ("Linux", "Linux")) if k in ua), "")
+    return f"{browser} on {system}" if system else browser
 
 
 class App:
-    """Holds the store and poller. With a password, browsers sign in on a page
-    and get a signed cookie; feed readers use a key in the feed URL instead."""
+    """Holds the store and poller. With auth on, only paired devices (and feed
+    readers holding the feed key) get in. There are no passwords."""
 
-    def __init__(self, store, poller, password=None):
-        self.store, self.poller = store, poller
-        self.password = password or None
-        self._attempts = {}
-        self._lock = threading.Lock()
-
-    def _sign(self, msg):
-        return hmac.new(self.password.encode(), msg.encode(), hashlib.sha256).hexdigest()
-
-    @property
-    def feed_key(self):
-        return self._sign("feed-key")[:32] if self.password else None
-
-    def new_session(self):
-        exp = str(int(time.time()) + SESSION_DAYS * 86400)
-        return f"{exp}.{self._sign('session:' + exp)}"
-
-    def valid_session(self, value):
-        exp, _, sig = (value or "").partition(".")
-        if not exp.isdigit() or int(exp) < time.time():
-            return False
-        return hmac.compare_digest(sig, self._sign("session:" + exp))
-
-    def check_password(self, given):
-        return hmac.compare_digest(given.encode(), self.password.encode())
-
-    def allow_attempt(self, ip, limit=5, window=60):
-        now = time.time()
-        with self._lock:
-            recent = [t for t in self._attempts.get(ip, []) if now - t < window]
-            if len(self._attempts) > 10000:
-                self._attempts.clear()
-            self._attempts[ip] = recent + [now]
-            return len(recent) < limit
+    def __init__(self, store, poller, auth=True):
+        self.store, self.poller, self.auth = store, poller, auth
 
 
 def make_handler(app):
@@ -184,8 +166,9 @@ def make_handler(app):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            for k, v in (extra or {}).items():
+            for k, v in {**getattr(self, "pending_headers", {}), **(extra or {})}.items():
                 self.send_header(k, v)
+            self.pending_headers = {}
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -197,48 +180,69 @@ def make_handler(app):
                     return v
             return None
 
+        def _cookie_attrs(self):
+            secure = "; Secure" if self._base().startswith("https:") else ""
+            return f"Path=/; HttpOnly; SameSite=Lax{secure}"
+
+        def _set_device_cookie(self, secret):
+            return {"Set-Cookie": f"{DEVICE_COOKIE}={secret}; Max-Age={COOKIE_DAYS * 86400}; " + self._cookie_attrs()}
+
         def _authorized(self, path="", qs=None):
-            """Sends the right refusal and returns False if not signed in.
-            Never sends WWW-Authenticate: no browser password prompt, ever."""
-            if not app.password or app.valid_session(self._cookie(COOKIE)):
+            """True if this request may go on; otherwise sends the refusal.
+            Never sends WWW-Authenticate, so browsers never show a password prompt."""
+            self.device = None
+            if not app.auth:
+                return True
+            secret = self._cookie(DEVICE_COOKIE)
+            dev = app.store.device(secret)
+            if dev:
+                self.device = dev
+                if time.time() - dev["last_seen"] > 86400:
+                    # Renew once a day so a device in use never expires.
+                    app.store.touch_device(dev["id"])
+                    self.pending_headers = self._set_device_cookie(secret)
                 return True
             is_feed = path.endswith((".xml", ".opml")) or path in ("/opml", "/perch.opml")
-            if is_feed and hmac.compare_digest((qs or {}).get("key", [""])[0], app.feed_key):
+            given = (qs or {}).get("key", [""])[0]
+            if is_feed and given and hmac.compare_digest(given, app.store.feed_key()):
                 return True
             if is_feed or path.startswith("/api/") or self.command not in ("GET", "HEAD"):
-                self._send(401, {"error": "sign in required"})
+                self._send(401, {"error": "this device isn't connected"})
             else:
-                self._redirect("/login?next=" + quote(self.path, safe=""))
+                self._page(401, "Not connected", NOT_CONNECTED)
             return False
+
+        def _page(self, code, title, body, extra=None):
+            page = PAGE.replace("{title}", html.escape(title)).replace("{body}", body)
+            self._send(code, page, "text/html",
+                       {"Cache-Control": "no-store", "Content-Security-Policy": CSP, **(extra or {})})
 
         def _redirect(self, to, extra=None):
             self._send(303, "", "text/plain", {"Location": to, "Cache-Control": "no-store", **(extra or {})})
 
-        def _login_page(self, code=200, error="", nxt="/"):
-            err = f'<div class="err">{html.escape(error)}</div>' if error else ""
-            page = LOGIN_PAGE.replace("{next}", html.escape(nxt)).replace("{error}", err)
-            self._send(code, page, "text/html", {
-                "Cache-Control": "no-store",
-                "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
-                                           "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        def _pair_get(self, token):
+            if app.store.device(self._cookie(DEVICE_COOKIE)):
+                return self._page(200, "Connected", '<h1>This device is already connected</h1>'
+                                  '<a class="button" href="/">Open perch</a>')
+            if not app.store.link_valid(token):
+                return self._page(410, "Link expired", LINK_EXPIRED)
+            # Connecting takes a tap (a POST), so link previews in chat apps can't use the link up.
+            name = html.escape(device_name(self.headers.get("User-Agent")))
+            self._page(200, "Connect", f'''<h1>Connect this device?</h1>
+<p>It will stay connected until you remove it from the Devices page.</p>
+<form method="post"><label for="name">Device name</label>
+<input id="name" name="name" value="{name}" maxlength="80" autocomplete="off">
+<button>Connect</button></form>''')
 
-        def _cookie_attrs(self):
-            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
-            return f"Path=/; HttpOnly; SameSite=Lax{secure}"
-
-        def _login(self):
-            if not app.password:
-                return self._redirect("/")
+        def _pair_post(self, token):
             n = int(self.headers.get("Content-Length") or 0)
             form = parse_qs(self.rfile.read(min(n, 10000)).decode(errors="replace"))
-            nxt = safe_next(form.get("next", ["/"])[0])
-            ip = self.headers.get("X-Forwarded-For", "").split(",")[0].strip() or self.client_address[0]
-            if not app.allow_attempt(ip):
-                return self._login_page(429, "Too many attempts. Wait a minute and try again.", nxt)
-            if not app.check_password(form.get("password", [""])[0]):
-                return self._login_page(401, "That password isn't right.", nxt)
-            self._redirect(nxt, {"Set-Cookie": f"{COOKIE}={app.new_session()}; Max-Age={SESSION_DAYS * 86400}; "
-                                               + self._cookie_attrs()})
+            name = form.get("name", [""])[0].strip() or device_name(self.headers.get("User-Agent"))
+            secret = app.store.pair(token, name)
+            if not secret:
+                return self._page(410, "Link expired", LINK_EXPIRED)
+            log.info("connected a new device: %s", name)
+            self._redirect("/", self._set_device_cookie(secret))
 
         def _json_body(self):
             n = int(self.headers.get("Content-Length") or 0)
@@ -258,13 +262,9 @@ def make_handler(app):
         def do_GET(self):
             url = urlsplit(self.path)
             path, qs = url.path, parse_qs(url.query)
-            if path == "/login":
-                if not app.password:
-                    return self._redirect("/")
-                return self._login_page(nxt=safe_next(qs.get("next", ["/"])[0]))
-            if path == "/logout":
-                return self._redirect("/login" if app.password else "/",
-                                      {"Set-Cookie": f"{COOKIE}=; Max-Age=0; " + self._cookie_attrs()})
+            m = re.fullmatch(r"/pair/([\w-]{1,64})", path)
+            if m:
+                return self._pair_get(m.group(1)) if app.auth else self._redirect("/")
             if path in ("/favicon.svg", "/healthz"):
                 return self._static(path) if path != "/healthz" else self._send(200, {"ok": True})
             if not self._authorized(path, qs):
@@ -272,7 +272,12 @@ def make_handler(app):
             arg = lambda k, d=None: qs.get(k, [d])[0]  # noqa: E731
 
             if path == "/api/status":
-                return self._send(200, app.poller.status())
+                return self._send(200, {**app.poller.status(), "auth": app.auth})
+            if path == "/api/devices" and app.auth:
+                cur = self.device["id"] if self.device else None
+                return self._send(200, {
+                    "devices": [{**d, "current": d["id"] == cur} for d in app.store.devices()],
+                    "feed_key": app.store.feed_key()})
             if path == "/api/accounts":
                 return self._send(200, app.store.accounts())
             m = re.fullmatch(r"/api/accounts/(\w{1,15})", path)
@@ -296,7 +301,7 @@ def make_handler(app):
                 return self._send(200, rss(f"@{h}", f"https://x.com/{h}", app.store.posts(handle=h, limit=100)),
                                   "application/rss+xml")
             if path in ("/opml", "/perch.opml"):
-                return self._send(200, opml(self._base(), app.store.accounts(), app.feed_key), "text/x-opml",
+                return self._send(200, opml(self._base(), app.store.accounts(), app.store.feed_key() if app.auth else None), "text/x-opml",
                                   {"Content-Disposition": 'attachment; filename="perch.opml"'})
             if path == "/healthz":
                 return self._send(200, {"ok": True})
@@ -322,8 +327,9 @@ def make_handler(app):
 
         def do_POST(self):
             path = urlsplit(self.path).path
-            if path == "/login":
-                return self._login()
+            m = re.fullmatch(r"/pair/([\w-]{1,64})", path)
+            if m and app.auth:
+                return self._pair_post(m.group(1))
             if not self._mutation_ok():
                 return
             if path == "/api/accounts":
@@ -347,6 +353,11 @@ def make_handler(app):
                 if added:
                     app.poller.wake.set()
                 return self._send(200, {"added": added, "existing": existing, "invalid": invalid})
+            if path == "/api/devices/link" and app.auth:
+                token, expires = app.store.create_link(LINK_MINUTES * 60)
+                return self._send(200, {"url": f"{self._base()}/pair/{token}", "expires": expires})
+            if path == "/api/feeds/reset" and app.auth:
+                return self._send(200, {"feed_key": app.store.feed_key(reset=True)})
             if path == "/api/refresh":
                 app.poller.refresh()
                 return self._send(200, {"ok": True})
@@ -359,7 +370,13 @@ def make_handler(app):
         def do_DELETE(self):
             if not self._mutation_ok():
                 return
-            m = re.fullmatch(r"/api/accounts/(\w{1,15})", urlsplit(self.path).path)
+            path = urlsplit(self.path).path
+            m = re.fullmatch(r"/api/devices/(\w{1,32})", path)
+            if m and app.auth:
+                if app.store.remove_device(m.group(1)):
+                    return self._send(200, {"ok": True})
+                return self._send(404, {"error": "no such device"})
+            m = re.fullmatch(r"/api/accounts/(\w{1,15})", path)
             if m and app.store.remove_account(m.group(1)):
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "not followed"})
@@ -386,11 +403,17 @@ def main(argv=None):
     ap.add_argument("--keep", type=int, default=int(env("KEEP", 200)), help="posts kept per account (default 200)")
     ap.add_argument("--alert-cmd", default=env("ALERT_CMD", ""),
                     help="command run (message on stdin) if nothing has been read for 6 hours")
+    ap.add_argument("--auth", choices=["devices", "off"], default=env("AUTH", "devices"),
+                    help="devices (default): only paired devices get in; off: anyone who can reach it")
+    ap.add_argument("--url", default=env("URL", ""),
+                    help="address people open perch at, used in pairing links (default http://BIND:PORT)")
     ap.add_argument("--log-level", default=env("LOG_LEVEL", "INFO"))
     sub = ap.add_subparsers(dest="cmd")
     add = sub.add_parser("add", help="follow accounts and exit")
     add.add_argument("handles", nargs="+")
     sub.add_parser("list", help="list followed accounts and exit")
+    link = sub.add_parser("link", help="print a one-time link that connects a device, and exit")
+    link.add_argument("--minutes", type=int, default=LINK_MINUTES, help=f"how long it works (default {LINK_MINUTES})")
     a = ap.parse_args(argv)
 
     logging.basicConfig(level=a.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -402,6 +425,12 @@ def main(argv=None):
             h = x.clean_handle(raw)
             print(f"{raw}: " + ("not a valid handle" if not h else "added" if store.add_account(h) else "already followed"))
         return 0
+    base = (a.url or f"http://{a.bind}:{a.port}").rstrip("/")
+    if a.cmd == "link":
+        token, _ = store.create_link(a.minutes * 60)
+        print(f"Open this on the device you want to connect (works once, for {a.minutes} minutes):")
+        print(f"{base}/pair/{token}")
+        return 0
     if a.cmd == "list":
         for acc in store.accounts():
             print(f"@{acc['handle']:<16} {acc['status']}")
@@ -409,12 +438,18 @@ def main(argv=None):
 
     poller = Poller(store, interval=a.interval * 60, max_rpm=a.max_rpm, workers=a.workers,
                     keep=a.keep, alert_cmd=a.alert_cmd or None)
-    app = App(store, poller, password=os.environ.get("PERCH_PASSWORD"))
+    if os.environ.get("PERCH_PASSWORD"):
+        log.warning("PERCH_PASSWORD is no longer used: perch connects devices with one-time links instead")
+    app = App(store, poller, auth=a.auth == "devices")
     srv = ThreadingHTTPServer((a.bind, a.port), make_handler(app))
     srv.daemon_threads = True
     poller.start()
     log.info("perch %s on http://%s:%d (%d accounts, every %g min, max %g req/min)",
              __version__, a.bind, a.port, store.count_accounts(), a.interval, a.max_rpm)
+    if app.auth and not store.count_devices():
+        token, _ = store.create_link(SETUP_LINK_HOURS * 3600)
+        log.info("No devices are connected yet. Open this link to connect your first one "
+                 "(works once, for %d hours): %s/pair/%s", SETUP_LINK_HOURS, base, token)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

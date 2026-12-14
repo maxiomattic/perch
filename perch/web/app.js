@@ -5,6 +5,17 @@ const view = $("#view");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+// Two-step button instead of a browser confirm(): the first tap arms it, the
+// second does it, and it disarms itself after a few seconds.
+function confirmTap(btn, label, action) {
+  if (btn.dataset.armed) { action(); return; }
+  const old = btn.textContent;
+  btn.dataset.armed = "1";
+  btn.textContent = label;
+  btn.classList.add("armed");
+  setTimeout(() => { delete btn.dataset.armed; btn.textContent = old; btn.classList.remove("armed"); }, 4000);
+}
+
 // ---------------------------------------------------------------- data
 
 // Build URLs from the origin so perch works under a sub-path too.
@@ -14,9 +25,9 @@ async function api(path, opts = {}) {
     ...opts,
     headers: { "X-Perch": "1", ...(opts.body ? { "Content-Type": "application/json" } : {}) },
   });
-  // Signed out (session expired or password changed): go to the sign-in page.
+  // This device was removed: reload to show the "not connected" page.
   if (res.status === 401) {
-    location.href = BASE + "login?next=" + encodeURIComponent(location.pathname + location.hash);
+    location.reload();
     return new Promise(() => {});
   }
   const data = await res.json().catch(() => ({}));
@@ -233,11 +244,10 @@ async function profilePage(handle) {
     e.target.textContent = "Checking…";
     setTimeout(route, 6000);
   };
-  $("#unfollow").onclick = async () => {
-    if (!confirm(`Unfollow @${a.handle}? Its saved posts are deleted too.`)) return;
+  $("#unfollow").onclick = (e) => confirmTap(e.target, "Unfollow and delete posts?", async () => {
     await api(`api/accounts/${a.handle}`, { method: "DELETE" });
     location.hash = "#/following";
-  };
+  });
   postList(view, a.handle);
 }
 
@@ -292,11 +302,10 @@ async function renderAccounts() {
     ${a.status === "ok" ? "" : `<span class="chip ${esc(a.status)}">${esc(a.status.replace("_", " "))}</span>`}
     <button class="btn danger" data-h="${esc(a.handle)}">Unfollow</button></div>`).join("")
     || `<div class="empty">${list.length ? "No matches." : "You're not following anyone yet."}</div>`;
-  el.querySelectorAll("button[data-h]").forEach((b) => b.onclick = async () => {
-    if (!confirm(`Unfollow @${b.dataset.h}? Its saved posts are deleted too.`)) return;
+  el.querySelectorAll("button[data-h]").forEach((b) => b.onclick = () => confirmTap(b, "Sure?", async () => {
     await api(`api/accounts/${b.dataset.h}`, { method: "DELETE" });
     renderAccounts();
-  });
+  }));
 }
 
 function mins(s) { return s >= 3600 ? `${+(s / 3600).toFixed(1)} h` : `${Math.round(s / 60)} min`; }
@@ -315,11 +324,84 @@ async function renderStatus() {
   $("#checkall").onclick = async (e) => { e.preventDefault(); await api("api/refresh", { method: "POST" }); e.target.textContent = "Checking…"; };
 }
 
+// ---------------------------------------------------------------- devices
+
+let qrLoaded = null;
+function loadQR() {
+  qrLoaded ??= new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = BASE + "vendor/qrcode.js";
+    s.onload = ok;
+    s.onerror = fail;
+    document.head.append(s);
+  });
+  return qrLoaded;
+}
+
+function qrSVG(text) {
+  const q = qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  const n = q.getModuleCount();
+  let d = "";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+  return `<svg viewBox="-3 -3 ${n + 6} ${n + 6}" shape-rendering="crispEdges"><rect x="-3" y="-3" width="${n + 6}" height="${n + 6}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+}
+
+async function devicesPage() {
+  setTab("devices");
+  document.title = "Devices · perch";
+  view.innerHTML = `<div class="pairbox"><h2>Add a device</h2>
+    <p>Make a link, then open it on the other device, or scan the code with its camera. Each link works once, for 15 minutes.</p>
+    <button class="btn primary" id="mklink">Make a link</button><div id="link"></div></div>
+    <div id="devs"></div>
+    <div class="pairbox feeds"><h2>Feed readers</h2>
+    <p>Feed readers can't be connected like a device, so their feed links carry a key. Get them all at once from
+    <a href="perch.opml">Export OPML</a>. If a feed link gets out, reset the key; old feed links stop working.</p>
+    <button class="btn danger" id="resetkey">Reset feed links</button> <span class="msg" id="keymsg"></span></div>`;
+  $("#mklink").onclick = async (e) => {
+    e.target.disabled = true;
+    const [r] = await Promise.all([api("api/devices/link", { method: "POST" }), loadQR().catch(() => {})]);
+    const until = new Date(r.expires * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    $("#link").innerHTML = `${window.qrcode ? `<div class="qr">${qrSVG(r.url)}</div>` : ""}
+      <div class="linkrow"><input readonly value="${esc(r.url)}"><button class="btn" id="copy">Copy</button></div>
+      <div class="hint">Works once, until ${esc(until)}.</div>`;
+    $("#copy").onclick = async (ev) => {
+      try { await navigator.clipboard.writeText(r.url); ev.target.textContent = "Copied"; }
+      catch { $("#link input").select(); }
+    };
+    e.target.disabled = false;
+    e.target.textContent = "Make another link";
+  };
+  $("#resetkey").onclick = (e) => confirmTap(e.target, "Old feed links stop working. Reset?", async () => {
+    await api("api/feeds/reset", { method: "POST" });
+    e.target.textContent = "Reset feed links";
+    $("#keymsg").textContent = "Done. Export OPML again for your feed reader.";
+  });
+  await renderDevices();
+}
+
+async function renderDevices() {
+  const { devices } = await api("api/devices");
+  const el = $("#devs");
+  if (!el) return;
+  const day = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  el.innerHTML = `<div class="sechead">Connected devices</div>` + devices.map((d) => `<div class="acct">
+    <div class="who"><b>${esc(d.name)}</b>${d.current ? ` <span class="chip ok here">this device</span>` : ""}
+      <div class="sub">Added ${esc(day(d.added))} · used ${d.current ? "now" : esc(ago(d.last_seen)) + (ago(d.last_seen) === "now" ? "" : " ago")}</div></div>
+    <button class="btn danger" data-d="${esc(d.id)}">${d.current ? "Disconnect" : "Remove"}</button></div>`).join("");
+  el.querySelectorAll("button[data-d]").forEach((b) => b.onclick = () => confirmTap(b, "Sure?", async () => {
+    await api(`api/devices/${b.dataset.d}`, { method: "DELETE" });
+    renderDevices();
+  }));
+}
+
 // ---------------------------------------------------------------- health + new posts
 
 async function tick() {
   try {
     const s = await api("api/status");
+    $("#devtab").hidden = !s.auth;
     const dot = $("#health"), now = Date.now() / 1000;
     let cls = "ok", title = "Updating normally";
     if (s.backoff_until > now) { cls = "bad"; title = "Paused: X is refusing requests"; }
@@ -353,6 +435,7 @@ async function route() {
   const h = location.hash.replace(/^#\/?/, "");
   try {
     if (h === "following") await followingPage();
+    else if (h === "devices") await devicesPage();
     else if (h.startsWith("@")) await profilePage(decodeURIComponent(h.slice(1)));
     else await timelinePage();
   } catch (e) {

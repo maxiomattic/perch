@@ -1,8 +1,9 @@
 // Put perch on Cloudflare without opening a port:
 // 1. Run cloudflared on the perch machine with a tunnel that has no public hostname.
 // 2. npx wrangler vpc service create perch --type http --tunnel-id <TUNNEL_ID> --ipv4 127.0.0.1 --http-port 8080
-// 3. Copy this file to wrangler.jsonc, fill in the service id, then:
-//    npx wrangler secret put PASSWORD && npx wrangler deploy
+// 3. Copy this file to wrangler.jsonc, fill in the service id, then: npx wrangler deploy
+// 4. Set PERCH_URL to the workers.dev address so pairing links printed by the
+//    server use it, and connect your first device with the link from its log.
 {
   "name": "perch",
   "main": "worker.js",
@@ -10,7 +11,5 @@
   "workers_dev": true,
   "preview_urls": false,
   "vpc_services": [{ "binding": "ORIGIN", "service_id": "<VPC_SERVICE_ID>" }],
-  // Five sign-in attempts a minute per address.
-  "ratelimits": [{ "name": "LOGIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } }],
   "vars": { "ORIGIN_URL": "http://127.0.0.1:8080" }
 }

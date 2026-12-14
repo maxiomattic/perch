@@ -134,6 +134,11 @@ def _user(obj):
     }
 
 
+def _plain(text):
+    """X sends post text with &, < and > HTML-escaped; turn them back into characters."""
+    return (text or "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
 def _fields(obj):
     details = obj.get("details", {}) or obj.get("legacy", {})
     legacy = obj.get("legacy", {})
@@ -154,7 +159,7 @@ def _fields(obj):
     return {
         "id": obj.get("rest_id", ""),
         "ts": int((details.get("created_at_ms") or legacy.get("created_at_ms") or 0)) // 1000,
-        "text": _expand(text, urls, drop),
+        "text": _plain(_expand(text, urls, drop)),
         "user": who["screen"], "name": who["name"], "avatar": who["avatar"],
         "media": media,
         "reply_to": reply or "",
@@ -188,7 +193,7 @@ def parse(page, handle):
                 "name": who["name"],
                 "avatar": who["avatar"].replace("_bigger.", "_400x400."),
                 "banner": (u.get("banner") or {}).get("image_url", "") or _banner(text, u.get("rest_id", "")),
-                "bio": (u.get("profile_bio") or {}).get("description", ""),
+                "bio": _plain((u.get("profile_bio") or {}).get("description", "")),
                 "followers": (u.get("relationship_counts") or {}).get("followers", 0),
                 "following": (u.get("relationship_counts") or {}).get("following", 0),
                 "posts": (u.get("tweet_counts") or {}).get("tweets", 0),

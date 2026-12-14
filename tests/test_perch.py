@@ -161,13 +161,18 @@ class PollerTest(unittest.TestCase):
         self.assertTrue(all(g >= 0.45 for g in gaps), gaps)
 
 
+class PlainTextTest(unittest.TestCase):
+    def test_entities_decoded(self):
+        self.assertEqual(x._plain("a &gt; b &lt; c &amp;amp; d"), "a > b < c &amp; d")
+
+
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
         cls.store = Store(os.path.join(cls.dir.name, "t.db"))
         cls.poller = Poller(cls.store, fetch=lambda h: fixtures.sample(h))
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(cls.store, cls.poller, password="pw")))
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(cls.store, cls.poller, auth=True)))
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -179,8 +184,9 @@ class ServerTest(unittest.TestCase):
     @classmethod
     def session(cls):
         if not hasattr(cls, "_cookie"):
+            token, _ = cls.store.create_link(60)
             c = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=5)
-            c.request("POST", "/login", body="password=pw&next=/", headers={"Content-Type": "application/x-www-form-urlencoded"})
+            c.request("POST", f"/pair/{token}", body="name=Test", headers={"Content-Type": "application/x-www-form-urlencoded"})
             r = c.getresponse()
             r.read()
             cls._cookie = r.getheader("Set-Cookie").split(";")[0]
@@ -205,43 +211,78 @@ class ServerTest(unittest.TestCase):
             return r, r.read().decode()
         return r.status, r.read().decode(), r.getheader("Content-Type")
 
-    def test_signed_out(self):
-        # Pages redirect to a sign-in page; API and feeds refuse. No browser prompt.
-        r, _ = self.req("GET", "/#x", auth=False, raw=True)
-        self.assertEqual(r.status, 303)
-        self.assertTrue(r.getheader("Location").startswith("/login?next="))
-        for path in ("/api/status", "/rss/all.xml", "/perch.opml"):
+    def test_not_connected(self):
+        # Unpaired browsers get a page explaining how to connect; API and feeds refuse.
+        # No browser password prompt, ever.
+        code, body, ctype = self.req("GET", "/", auth=False)
+        self.assertEqual((code, ctype), (401, "text/html; charset=utf-8"))
+        self.assertIn("isn't connected", body)
+        self.assertNotIn("password", body.lower().replace("doesn't use passwords", ""))
+        for path in ("/api/status", "/rss/all.xml", "/perch.opml", "/app.js"):
             r, _ = self.req("GET", path, auth=False, raw=True)
-            self.assertEqual(r.status, 401, path)
+            self.assertIn(r.status, (401,), path)
             self.assertIsNone(r.getheader("WWW-Authenticate"), path)
         self.assertEqual(self.req("POST", "/api/refresh", auth=False)[0], 401)
         self.assertEqual(self.req("GET", "/favicon.svg", auth=False)[0], 200)
 
-    def test_login_page(self):
-        code, body, ctype = self.req("GET", "/login?next=/%23/following", auth=False)
-        self.assertEqual((code, ctype), (200, "text/html; charset=utf-8"))
-        self.assertIn('type="password"', body)
-        self.assertIn('value="/#/following"', body)
-        code, body, _ = self.req("POST", "/login", auth=False, form={"password": "nope", "next": "/"})
-        self.assertEqual(code, 401)
-        self.assertIn("isn&#x27;t right", body)
-        r, _ = self.req("POST", "/login", auth=False, raw=True, form={"password": "pw", "next": "//evil.example"})
+    def test_pairing(self):
+        token, _ = self.store.create_link(60)
+        # Opening the link (or a chat app previewing it) doesn't use it up.
+        for _ in range(2):
+            code, body, _ = self.req("GET", f"/pair/{token}", auth=False)
+            self.assertEqual(code, 200)
+            self.assertIn("Connect this device?", body)
+        r, _ = self.req("POST", f"/pair/{token}", auth=False, raw=True, form={"name": "My phone"})
         self.assertEqual((r.status, r.getheader("Location")), (303, "/"))
-        self.assertIn("HttpOnly", r.getheader("Set-Cookie"))
+        cookie = r.getheader("Set-Cookie")
+        self.assertIn("HttpOnly", cookie)
+        # Works once.
+        self.assertEqual(self.req("POST", f"/pair/{token}", auth=False, form={"name": "x"})[0], 410)
+        self.assertEqual(self.req("GET", f"/pair/{token}", auth=False)[0], 410)
+        self.assertEqual(self.req("GET", "/pair/made-up", auth=False)[0], 410)
+        # The new device is in and listed.
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/devices", headers={"Cookie": cookie.split(";")[0]})
+        r = c.getresponse()
+        devs = json.loads(r.read())["devices"]
+        mine = [d for d in devs if d["current"]]
+        self.assertEqual(mine[0]["name"], "My phone")
+        self.assertNotIn("token_hash", mine[0])
+        # Removing it locks it out.
+        c.request("DELETE", f"/api/devices/{mine[0]['id']}", headers={"Cookie": cookie.split(";")[0], "X-Perch": "1"})
+        self.assertEqual(c.getresponse().read() and 200, 200)
+        c.request("GET", "/api/status", headers={"Cookie": cookie.split(";")[0]})
+        self.assertEqual(c.getresponse().status, 401)
+
+    def test_expired_link(self):
+        token, _ = self.store.create_link(-1)
+        self.assertEqual(self.req("POST", f"/pair/{token}", auth=False, form={"name": "x"})[0], 410)
+
+    def test_make_link(self):
+        code, body, _ = self.req("POST", "/api/devices/link")
+        url = json.loads(body)["url"]
+        self.assertRegex(url, r"^http://127\.0\.0\.1:\d+/pair/[\w-]+$")
+        self.assertEqual(self.req("POST", "/api/devices/link", auth=False)[0], 401)
 
     def test_feed_key(self):
         self.store.add_account("keyfeed")
         _, body, _ = self.req("GET", "/perch.opml")
-        key = re.search(r"key=(\w+)", body).group(1)
+        key = re.search(r"key=([\w-]+)", body).group(1)
         self.assertEqual(self.req("GET", f"/rss/all.xml?key={key}", auth=False)[0], 200)
         self.assertEqual(self.req("GET", "/rss/all.xml?key=wrong", auth=False)[0], 401)
-        r, _ = self.req("GET", f"/?key={key}", auth=False, raw=True)
-        self.assertEqual(r.status, 303)  # the key only opens feeds
+        self.assertEqual(self.req("GET", f"/?key={key}", auth=False)[0], 401)  # the key only opens feeds
+        self.req("POST", "/api/feeds/reset")
+        self.assertEqual(self.req("GET", f"/rss/all.xml?key={key}", auth=False)[0], 401)
 
-    def test_bad_session(self):
+    def test_bad_cookie(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("GET", "/api/status", headers={"Cookie": "perch_session=9999999999.forged"})
+        c.request("GET", "/api/status", headers={"Cookie": "perch_device=forged"})
         self.assertEqual(c.getresponse().status, 401)
+
+    def test_device_name(self):
+        from perch.server import device_name
+        self.assertEqual(device_name("Mozilla/5.0 (Linux; Android 14; Pixel 6) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"), "Chrome on Android")
+        self.assertEqual(device_name("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"), "Firefox on Linux")
 
     def test_mutations_need_header(self):
         self.assertEqual(self.req("POST", "/api/accounts", {"handles": "zed"}, perch=False)[0], 403)
