@@ -1,4 +1,4 @@
-import base64
+import re
 import http.client
 import json
 import os
@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlencode
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -175,23 +176,72 @@ class ServerTest(unittest.TestCase):
         cls.srv.shutdown()
         cls.dir.cleanup()
 
-    def req(self, method, path, body=None, auth=True, perch=True):
+    @classmethod
+    def session(cls):
+        if not hasattr(cls, "_cookie"):
+            c = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=5)
+            c.request("POST", "/login", body="password=pw&next=/", headers={"Content-Type": "application/x-www-form-urlencoded"})
+            r = c.getresponse()
+            r.read()
+            cls._cookie = r.getheader("Set-Cookie").split(";")[0]
+        return cls._cookie
+
+    def req(self, method, path, body=None, auth=True, perch=True, form=None, raw=False):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         h = {}
         if auth:
-            h["Authorization"] = "Basic " + base64.b64encode(b"perch:pw").decode()
+            h["Cookie"] = self.session()
         if perch:
             h["X-Perch"] = "1"
         if body is not None:
             body = json.dumps(body)
             h["Content-Type"] = "application/json"
+        if form is not None:
+            body = urlencode(form)
+            h["Content-Type"] = "application/x-www-form-urlencoded"
         c.request(method, path, body=body, headers=h)
         r = c.getresponse()
+        if raw:
+            return r, r.read().decode()
         return r.status, r.read().decode(), r.getheader("Content-Type")
 
-    def test_auth_required(self):
-        self.assertEqual(self.req("GET", "/api/status", auth=False)[0], 401)
-        self.assertEqual(self.req("GET", "/", auth=False)[0], 401)
+    def test_signed_out(self):
+        # Pages redirect to a sign-in page; API and feeds refuse. No browser prompt.
+        r, _ = self.req("GET", "/#x", auth=False, raw=True)
+        self.assertEqual(r.status, 303)
+        self.assertTrue(r.getheader("Location").startswith("/login?next="))
+        for path in ("/api/status", "/rss/all.xml", "/perch.opml"):
+            r, _ = self.req("GET", path, auth=False, raw=True)
+            self.assertEqual(r.status, 401, path)
+            self.assertIsNone(r.getheader("WWW-Authenticate"), path)
+        self.assertEqual(self.req("POST", "/api/refresh", auth=False)[0], 401)
+        self.assertEqual(self.req("GET", "/favicon.svg", auth=False)[0], 200)
+
+    def test_login_page(self):
+        code, body, ctype = self.req("GET", "/login?next=/%23/following", auth=False)
+        self.assertEqual((code, ctype), (200, "text/html; charset=utf-8"))
+        self.assertIn('type="password"', body)
+        self.assertIn('value="/#/following"', body)
+        code, body, _ = self.req("POST", "/login", auth=False, form={"password": "nope", "next": "/"})
+        self.assertEqual(code, 401)
+        self.assertIn("isn&#x27;t right", body)
+        r, _ = self.req("POST", "/login", auth=False, raw=True, form={"password": "pw", "next": "//evil.example"})
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/"))
+        self.assertIn("HttpOnly", r.getheader("Set-Cookie"))
+
+    def test_feed_key(self):
+        self.store.add_account("keyfeed")
+        _, body, _ = self.req("GET", "/perch.opml")
+        key = re.search(r"key=(\w+)", body).group(1)
+        self.assertEqual(self.req("GET", f"/rss/all.xml?key={key}", auth=False)[0], 200)
+        self.assertEqual(self.req("GET", "/rss/all.xml?key=wrong", auth=False)[0], 401)
+        r, _ = self.req("GET", f"/?key={key}", auth=False, raw=True)
+        self.assertEqual(r.status, 303)  # the key only opens feeds
+
+    def test_bad_session(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/status", headers={"Cookie": "perch_session=9999999999.forged"})
+        self.assertEqual(c.getresponse().status, 401)
 
     def test_mutations_need_header(self):
         self.assertEqual(self.req("POST", "/api/accounts", {"handles": "zed"}, perch=False)[0], 403)

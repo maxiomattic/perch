@@ -7,13 +7,18 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 
 // ---------------------------------------------------------------- data
 
-// Build URLs from the origin so a user:password@ address doesn't break fetch().
+// Build URLs from the origin so perch works under a sub-path too.
 const BASE = location.origin + location.pathname.replace(/[^/]*$/, "");
 async function api(path, opts = {}) {
   const res = await fetch(BASE + path, {
     ...opts,
     headers: { "X-Perch": "1", ...(opts.body ? { "Content-Type": "application/json" } : {}) },
   });
+  // Signed out (session expired or password changed): go to the sign-in page.
+  if (res.status === 401) {
+    location.href = BASE + "login?next=" + encodeURIComponent(location.pathname + location.hash);
+    return new Promise(() => {});
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;

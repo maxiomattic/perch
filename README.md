@@ -44,7 +44,8 @@ See [`contrib/perch.service`](contrib/perch.service).
 
 To reach perch from anywhere without opening a port, put the Worker in
 [`contrib/cloudflare`](contrib/cloudflare) in front of it. It connects through a
-Cloudflare Tunnel with no public hostname (Workers VPC) and asks for a password.
+Cloudflare Tunnel with no public hostname (Workers VPC) and has its own sign-in
+page, so leave `PERCH_PASSWORD` unset behind it.
 The steps are at the top of `wrangler.example.jsonc`.
 
 ## Settings
@@ -61,7 +62,12 @@ Every option can be a flag or an environment variable.
 | `--workers` | `PERCH_WORKERS` | `4` | Requests allowed at the same time |
 | `--keep` | `PERCH_KEEP` | `200` | Posts kept per account |
 | `--alert-cmd` | `PERCH_ALERT_CMD` | none | Command to run (message on stdin) if nothing has been read for 6 hours |
-| | `PERCH_PASSWORD` | none | Require this password (HTTP basic auth, any username) |
+| | `PERCH_PASSWORD` | none | Require this password (see below) |
+
+With `PERCH_PASSWORD` set, browsers get a sign-in page and stay signed in for
+a year. Feed readers can't sign in, so the OPML export gives them feed links
+that carry a key; the key opens feeds only. Changing the password signs
+everyone out and changes the key.
 
 With many accounts the rate cap sets the pace: 600 accounts at 30 requests a
 minute are each checked every 20 minutes, whatever the interval says. The
