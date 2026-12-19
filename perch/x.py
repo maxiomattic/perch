@@ -1,12 +1,17 @@
-"""Read posts from a logged-out x.com profile page.
+"""Read posts from x.com without logging in.
 
-The profile page embeds the timeline as escaped JSON inside a script. We find
-every post object in it and pull out the fields we show. Nothing here logs in
-or uses an API token.
+x.com no longer puts the timeline in the logged-out profile HTML, so we ask the
+same guest GraphQL endpoint the public web app uses: get a guest token, then
+request an account's posts timeline. The response is JSON with the same post
+objects we used to find in the HTML, so the field parsing below is unchanged.
+No account, login, or API key is needed. The bearer token is the public one
+the web app ships to every visitor.
 """
 import json
 import re
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -14,6 +19,55 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
 HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 POST_MARK = re.compile(r'"created_at_ms":(\d+),"display_text_range"')
 TCO = re.compile(r"https://t\.co/\w+")
+
+# Public web-app bearer token (shipped in x.com's JavaScript to every visitor).
+BEARER = ("Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D"
+          "1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA")
+GUEST_URL = "https://api.x.com/1.1/guest/activate.json"
+TIMELINE_ID = "qDyHTrbT1dyt8_1IdmoTdA"  # GraphQL operation UserOriginalsTimeline
+GUEST_TTL = 20 * 60  # guest tokens last a few hours; refresh well before that
+
+FEATURES = {
+    "hidden_profile_subscriptions_enabled": True,
+    "rweb_tipjar_consumption_enabled": True,
+    "responsive_web_graphql_exclude_directive_enabled": True,
+    "verified_phone_label_enabled": False,
+    "responsive_web_graphql_timeline_navigation_enabled": True,
+    "responsive_web_graphql_skip_user_profile_image_extensions_enabled": False,
+    "creator_subscriptions_tweet_preview_api_enabled": True,
+    "responsive_web_twitter_article_tweet_consumption_enabled": True,
+    "responsive_web_edit_tweet_api_enabled": True,
+    "graphql_is_translatable_rweb_tweet_is_translatable_enabled": True,
+    "view_counts_everywhere_api_enabled": True,
+    "longform_notetweets_consumption_enabled": True,
+    "responsive_web_twitter_article_notes_tab_enabled": True,
+    "tweetypie_unmention_optimization_enabled": True,
+    "freedom_of_speech_not_reach_fetch_enabled": True,
+    "standardized_nudges_misinfo": True,
+    "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": True,
+    "longform_notetweets_rich_text_read_enabled": True,
+    "longform_notetweets_inline_media_enabled": True,
+    "responsive_web_enhance_cards_enabled": False,
+}
+# Client-side feature switches the query declares as required variables.
+# Sent as false, which is what a logged-out visitor's app sends.
+FLAG_VARS = [
+    "__relay_internal__pv__brandpartnerlabelenabledrelayprovider",
+    "__relay_internal__pv__brandpartnerreviewenabledrelayprovider",
+    "__relay_internal__pv__composerv2enabledrelayprovider",
+    "__relay_internal__pv__replydownvoteenabledrelayprovider",
+    "__relay_internal__pv__timelineuserbioautotranslationrelayprovider",
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsmediavideochaptersfetchenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetcomponentssupplementaryframeenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider",
+    "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider",
+]
+_guest = {"token": None, "at": 0.0}
 
 
 class Blocked(Exception):
@@ -38,21 +92,58 @@ def clean_handle(text):
     return text if HANDLE.match(text) else None
 
 
-def fetch(handle, timeout=30):
-    req = urllib.request.Request(f"https://x.com/{handle}", headers={
-        "User-Agent": UA,
-        "Accept": "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
-    })
+def _request(url, guest=None, data=None, timeout=30):
+    headers = {"User-Agent": UA, "Authorization": BEARER, "Accept": "*/*",
+               "Accept-Language": "en-US,en;q=0.9"}
+    if guest:
+        headers["x-guest-token"] = guest
+    req = urllib.request.Request(url, headers=headers, data=data)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        if e.code in (429, 403, 503):
+        if e.code in (401, 403, 429, 503):
             raise Blocked(e.code, e.headers.get("Retry-After"))
-        if e.code == 404:
-            raise NotFound(handle)
         raise
+
+
+def guest_token(force=False):
+    """A guest token, reused until it's close to expiring."""
+    if force or not _guest["token"] or time.time() - _guest["at"] > GUEST_TTL:
+        body = _request(GUEST_URL, data=b"")
+        _guest["token"] = json.loads(body)["guest_token"]
+        _guest["at"] = time.time()
+    return _guest["token"]
+
+
+def fetch(handle, timeout=30):
+    """The account's posts timeline as a JSON string (see parse)."""
+    variables = {
+        "screenName": handle, "count": 20, "includePromotedContent": False,
+        "withV2Timeline": True, "withQuickPromoteEligibilityTweetFields": False,
+        "withBirdwatchNotes": False, "withVoice": True,
+        **{k: False for k in FLAG_VARS},
+    }
+    url = (f"https://x.com/i/api/graphql/{TIMELINE_ID}/UserOriginalsTimeline?"
+           + urllib.parse.urlencode({"variables": json.dumps(variables),
+                                     "features": json.dumps(FEATURES)}))
+    try:
+        body = _request(url, guest=guest_token(), timeout=timeout)
+    except Blocked as e:
+        if e.status not in (401, 403):
+            raise
+        # A stale guest token gets refused. Get a fresh one and try once more.
+        body = _request(url, guest=guest_token(force=True), timeout=timeout)
+    data = json.loads(body)
+    if "user_result_by_screen_name" in (data.get("data") or {}):
+        result = (data["data"]["user_result_by_screen_name"] or {}).get("result")
+        if not result or result.get("__typename") == "UserUnavailable":
+            raise NotFound(handle)
+    elif data.get("errors"):
+        raise RuntimeError(data["errors"][0].get("message", "GraphQL error"))
+    else:
+        raise NotFound(handle)
+    return body
 
 
 def _unescape(page):
@@ -178,7 +269,8 @@ def is_protected(page):
 
 def parse(page, handle):
     """(profile or None, posts) for `handle`. Posts are the account's own, newest first."""
-    text = _unescape(page)
+    # API responses are plain JSON; HTML pages (older fixtures) embed escaped JSON.
+    text = page if page.lstrip().startswith("{") else _unescape(page)
     posts, seen, profile = [], set(), None
     for m in POST_MARK.finditer(text):
         obj = _post_object(text, m.start())
