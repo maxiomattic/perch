@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>perch: read X without an account</title>
+<meta name="description" content="perch is a small server you run yourself. It checks the X accounts you follow and puts their posts in one timeline.">
+<meta property="og:title" content="Read X without an account">
+<meta property="og:description" content="perch is a small server you run yourself. It checks the X accounts you follow and puts their posts in one timeline.">
+<meta property="og:image" content="https://maxiomattic.github.io/perch/card.png">
+<meta property="og:url" content="https://maxiomattic.github.io/perch/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://maxiomattic.github.io/perch/">
+<link rel="icon" href="favicon.svg">
+<link rel="preload" href="overpass.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Overpass; src: url(overpass.woff2) format("woff2"); font-weight: 400 900; font-display: swap }
+:root {
+  color-scheme: light dark;
+  --sky: #b5d5e5; --ground: #f5f9fa; --ink: #12262f; --soft: #3f5661; --paper: #fff;
+  --wire: #12262f; --code: #dfeaef; --btn: #12262f; --btn-ink: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sky: #1c4356; --ground: #0f2029; --ink: #edf5f8; --soft: #b0c5ce; --paper: #0f2029;
+    --wire: #07131a; --code: #1b323e; --btn: #edf5f8; --btn-ink: #12262f;
+  }
+}
+* { box-sizing: border-box }
+html { scroll-behavior: smooth }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 1.125rem/1.55 Overpass, sans-serif }
+h1, h2, h3, p, ol, ul, pre { margin: 0; padding: 0 }
+a { color: inherit; text-underline-offset: .2em }
+:focus-visible { outline: 3px solid #ff6c60; outline-offset: 3px; border-radius: 4px }
+.wrap { width: min(100% - 2.5rem, 68rem); margin-inline: auto }
+
+/* The sky: headline, wire, birds, and the post one of them is holding */
+.sky { background: var(--sky); overflow: hidden }
+.top { display: flex; justify-content: space-between; align-items: center; padding-block: 1.25rem }
+.top .name { display: flex; align-items: center; gap: .6rem; font-weight: 800; font-size: 1.35rem; line-height: 1 }
+.top .name span { padding-top: .2em }
+.top img { width: 2rem; height: 2rem }
+h1 { font-weight: 900; font-size: clamp(2.9rem, 8.2vw, 6rem); line-height: .98; letter-spacing: -.035em;
+  max-width: 11ch; padding-top: clamp(1.5rem, 4vw, 3rem) }
+.lead { max-width: 33rem; margin-top: 1.25rem; font-size: 1.25rem; line-height: 1.5 }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.75rem; margin-top: 1.75rem }
+.btn { background: var(--btn); color: var(--btn-ink); text-decoration: none; font-weight: 700; padding: .85rem 1.4rem .7rem; border-radius: .5rem }
+
+.line { position: relative; height: 13rem; margin-top: -1.5rem }
+.line > svg { position: absolute; inset: 0; width: 100%; height: 100% }
+.line > svg path { fill: none; stroke: var(--wire); stroke-width: 3; vector-effect: non-scaling-stroke }
+.line > svg path + path { stroke-width: 2; opacity: .45 }
+.bird { position: absolute; left: var(--x); top: var(--y); width: 6rem; height: 5.25rem; margin: -4.95rem 0 0 -3rem;
+  padding: 0; border: 0; background: none; cursor: pointer; color: var(--c) }
+.bird svg { display: block; width: 100%; height: 100%; overflow: visible; transform-origin: 50% 95% }
+.bird.left svg { transform: scaleX(-1) }
+.bird .legs { stroke: var(--wire); stroke-width: 2; stroke-linecap: round }
+.bird .body { transition: transform .18s ease-out }
+.bird:hover .body { transform: translateY(-2px) }
+.bird[aria-pressed=true] .body { animation: hop .38s ease-out }
+@keyframes hop { 35% { transform: translateY(-13px) } 70% { transform: translateY(2px) } }
+
+.stage { position: relative; padding-bottom: 3.5rem; margin-top: -1.6rem }
+.post { position: relative; background: var(--paper); border-radius: .75rem; padding: 1.2rem 1.4rem 1rem; width: min(100%, 31rem);
+  min-height: 7.7rem; margin-left: var(--left, 0) }
+.post::before { content: ""; position: absolute; top: -.85rem; left: var(--tip, 4rem); margin-left: -.9rem;
+  border: .9rem solid transparent; border-top: 0; border-bottom-color: var(--paper) }
+.who { display: flex; gap: .5rem; flex-wrap: wrap }
+.who b { font-weight: 800 }
+.who span, .hint { color: var(--soft) }
+.hint { font-size: 1rem; margin: .8rem 0 0 var(--left, 0) }
+
+/* The ground */
+section { padding-block: clamp(3.5rem, 8vw, 6rem) }
+section + section { padding-top: 0 }
+h2 { font-weight: 900; font-size: clamp(2rem, 4.5vw, 3rem); line-height: 1.05; letter-spacing: -.025em; margin-bottom: 1.75rem }
+h3 { font-weight: 800; font-size: 1.25rem; line-height: 1.3 }
+.get { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(2rem, 6vw, 5rem); align-items: start }
+.get img { display: block; width: 100%; height: auto; border-radius: .75rem; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent) }
+.facts { display: grid; gap: 1.6rem }
+.facts p, .steps p { color: var(--soft); margin-top: .2rem; max-width: 36rem }
+.steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.25rem; padding-left: 1.6rem; max-width: 44rem }
+.steps li::marker { font-weight: 800; font-size: 1.25rem }
+.steps li { padding-left: .5rem }
+pre { background: var(--code); border-radius: .5rem; padding: 1rem 1.2rem; margin-top: .9rem; overflow-x: auto;
+  font: .95rem/1.65 ui-monospace, "SF Mono", Menlo, Consolas, monospace }
+.also { margin-top: 2.25rem; max-width: 44rem }
+.limits { max-width: 44rem; padding-left: 1.2rem; display: grid; gap: .8rem }
+footer { padding-block: 0 3rem; color: var(--soft) }
+
+@media (max-width: 760px) {
+  .get { grid-template-columns: 1fr }
+  .line { height: 10.5rem; margin-top: 0 }
+  .bird { width: 4.5rem; height: 3.94rem; margin: -3.7rem 0 0 -2.25rem }
+  .post { min-height: 9.4rem }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto }
+  .bird .body { animation: none !important; transition: none }
+}
+</style>
+</head>
+<body>
+
+<div class="sky">
+  <header class="top wrap">
+    <div class="name"><img src="favicon.svg" alt=""><span>perch</span></div>
+    <a href="https://github.com/maxiomattic/perch">GitHub</a>
+  </header>
+  <main class="wrap">
+    <h1>Read X without an account</h1>
+    <p class="lead">perch is a small server you run yourself. It checks the X accounts you follow and puts their posts in one timeline.</p>
+    <div class="actions">
+      <a class="btn" href="#install">Install perch</a>
+      <a href="https://github.com/maxiomattic/perch">View the code</a>
+    </div>
+  </main>
+
+  <div class="line" id="line">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 50 Q50 110 100 50"/><path d="M0 22 Q50 78 100 22"/>
+    </svg>
+  </div>
+  <div class="stage wrap">
+    <div class="post" id="post" aria-live="polite">
+      <div class="who"><b>Harbor Notes</b><span>@harbor_notes</span></div>
+      <p>Fog rolled in at 6 and the whole bay went quiet. Three container ships waiting outside the breakwater.</p>
+    </div>
+    <p class="hint">These are sample accounts. Tap a bird to read its latest post.</p>
+  </div>
+</div>
+
+<section class="wrap get">
+  <div>
+    <h2>What you get</h2>
+    <div class="facts">
+      <div><h3>A timeline</h3><p>Posts from everyone you follow appear newest first. You see the full text, photos, videos, quoted posts and replies.</p></div>
+      <div><h3>RSS feeds</h3><p>Every account gets its own feed. There is also a combined feed and an OPML file for your feed reader.</p></div>
+      <div><h3>Your own copy</h3><p>perch saves posts to a database on your machine. It keeps the newest 200 for each account unless you change the setting.</p></div>
+      <div><h3>Access from your devices</h3><p>You connect a phone or laptop by opening a one-time link. You can remove a lost device from the Devices page.</p></div>
+    </div>
+  </div>
+  <picture>
+    <source srcset="timeline.png" media="(prefers-color-scheme: dark)">
+    <img src="timeline-light.png" width="1250" height="1588" alt="The perch timeline showing posts from four sample accounts">
+  </picture>
+</section>
+
+<section class="wrap" id="install">
+  <h2>Install</h2>
+  <ol class="steps">
+    <li><h3>Start the server</h3>
+      <p>You need Python 3.11 or newer. perch uses only the standard library.</p>
+      <pre tabindex="0"><code>git clone https://github.com/maxiomattic/perch
+cd perch
+python3 -m perch --bind 0.0.0.0 --port 8080</code></pre></li>
+    <li><h3>Connect your browser</h3>
+      <p>perch prints a one-time link when it starts. Open the link and tap Connect.</p></li>
+    <li><h3>Add accounts</h3>
+      <p>Open the Following page and paste one handle or a whole list. Posts appear within a minute or two.</p></li>
+  </ol>
+  <p class="also">The <a href="https://github.com/maxiomattic/perch#readme">README</a> covers Docker, systemd, Cloudflare and all the settings.</p>
+</section>
+
+<section class="wrap">
+  <h2>Limits</h2>
+  <ul class="limits">
+    <li>X shows logged-out visitors about five recent posts per account. perch will miss some if an account posts more than that between checks.</li>
+    <li>perch can't read protected accounts.</li>
+    <li>perch can stop working when X changes its site. You would then need to update perch.</li>
+    <li>Reading X this way may conflict with its terms of service. perch is meant for personal use.</li>
+  </ul>
+</section>
+
+<footer class="wrap">perch is free and open source under the <a href="https://github.com/maxiomattic/perch/blob/main/LICENSE">MIT license</a>.</footer>
+
+<script>
+const birds = [
+  { x: 12, c: "#2f6fd0", name: "Harbor Notes", at: "harbor_notes", text: "Fog rolled in at 6 and the whole bay went quiet. Three container ships waiting outside the breakwater." },
+  { x: 34, c: "#2c8a5b", name: "Field Journal", at: "field_journal", text: "First warbler of the season this morning. Small, loud, and absolutely not sitting still for a photo." },
+  { x: 55, c: "#8450d0", name: "Night Owl", at: "night_owl_lit", left: true, text: "Rereading an old favourite and finding I underlined completely different lines twenty years ago." },
+  { x: 80, c: "#ff6c60", name: "Daily Ferment", at: "daily_ferment", left: true, text: "Day 4 of the sourdough starter. It smells like apples now, which I'm told is good." },
+];
+const line = document.getElementById("line"), post = document.getElementById("post");
+const art = `<svg viewBox="0 0 64 56" aria-hidden="true"><path class="legs" d="M29 42v11M35 42v11"/>
+  <g class="body"><path fill="currentColor" d="M1 46 17 29C22 17 31 14 37 13 39 6 45 3 50 5c4 1 6 4 6 7l7 3-7 3c0 15-8 27-22 27-7 0-12-2-16-5z"/>
+  <path d="M19 33c5-8 13-11 21-9-1 9-9 15-21 9z" fill="#000" opacity=".2"/><circle cx="50" cy="11.5" r="1.9" fill="#fff"/></g></svg>`;
+
+function place() {          // keep the post under the bird that is holding it
+  const b = birds.find((b) => b.el.getAttribute("aria-pressed") === "true");
+  const box = post.parentElement.getBoundingClientRect(), x = innerWidth * b.x / 100 - box.left;
+  const left = Math.max(0, Math.min(x - 90, box.width - post.offsetWidth));
+  post.parentElement.style.setProperty("--left", left + "px");
+  post.style.setProperty("--tip", Math.max(26, Math.min(x - left, post.offsetWidth - 26)) + "px");
+}
+function pick(b) {
+  birds.forEach((o) => o.el.setAttribute("aria-pressed", o === b));
+  post.querySelector("b").textContent = b.name;
+  post.querySelector("span").textContent = "@" + b.at;
+  post.querySelector("p").textContent = b.text;
+  place();
+}
+for (const b of birds) {
+  const t = b.x / 100;      // the wire is a quadratic curve from 50 down to 110 and back
+  b.el = document.createElement("button");
+  b.el.className = "bird" + (b.left ? " left" : "");
+  b.el.setAttribute("aria-label", "Show the latest post from " + b.name);
+  b.el.style.cssText = `--x:${b.x}%;--y:${50 + 120 * t * (1 - t)}%;--c:${b.c}`;
+  b.el.innerHTML = art;
+  b.el.onclick = () => pick(b);
+  line.append(b.el);
+}
+pick(birds[1]);
+addEventListener("resize", place);
+</script>
+</body>
+</html>

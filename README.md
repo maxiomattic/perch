@@ -1,11 +1,13 @@
 # perch
 
+Website: https://maxiomattic.github.io/perch/
+
 Follow X (Twitter) accounts without an X account. perch is a small self-hosted
-server that checks the public, logged-out profile page of every account you
-follow, saves their posts, and shows them in a simple Nitter-style timeline.
+server that checks the public posts of every account you follow, saves them,
+and shows them in a simple Nitter-style timeline.
 Every account also gets an RSS feed.
 
-- No X account, API key, or login. It reads the same page anyone sees at `x.com/<name>`.
+- No X account, API key, or login. It asks x.com for the same posts a logged-out visitor gets.
 - One process, Python standard library only, SQLite storage.
 - Web client: timeline, profiles, follow/unfollow, paste a whole list at once.
 - Posts show full text (long posts too), photos, videos, quoted posts, replies and counts.
@@ -101,18 +103,18 @@ python3 -m perch list
 
 ## Things to know
 
-- **Only the newest few posts.** The logged-out profile page shows roughly the
+- **Only the newest few posts.** X gives logged-out visitors roughly the
   latest five posts. perch keeps everything it has seen, but an account that
   posts more than that between two checks will have gaps. Check busy accounts
   more often if that matters.
-- **Protected accounts can't be read.** Their posts aren't on the logged-out page.
-- **Rate limits.** X doesn't publish a limit for logged-out pages. In one test
+- **Protected accounts can't be read.** X doesn't show their posts to logged-out visitors.
+- **Rate limits.** X doesn't publish a limit for logged-out requests. In one test
   from a home connection, 200 requests in a minute and about 100 a minute for
   five minutes all went through. Limits can change at any time, and a burst of
   requests for accounts that don't exist was refused much sooner. If X refuses
   a request, perch stops all requests for an hour, doubling up to six hours.
-- **It can break.** perch reads data embedded in x.com's page. If X changes the
-  page, parsing may stop until perch is updated. The status dot in the top bar
+- **It can break.** perch uses the same guest API as x.com's web app. If X changes
+  it, perch may stop reading posts until it's updated. The status dot in the top bar
   turns amber when nothing has been read for three hours.
 - **Media loads from X.** Images and videos are loaded by your browser straight
   from X's servers.
@@ -120,7 +122,7 @@ python3 -m perch list
   unless something like the Cloudflare Worker or a reverse proxy adds HTTPS.
   Use HTTPS (or a VPN such as Tailscale) for anything beyond your own network.
 
-Reading public pages this way may conflict with X's terms of service. Use it
+Reading public posts this way may conflict with X's terms of service. Use it
 for personal reading at a modest rate.
 
 ## Development
